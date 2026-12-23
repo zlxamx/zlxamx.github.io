@@ -40,13 +40,19 @@
   // Secrets (set via `wrangler secret put`):
   //   UPSTREAM_URL      — Vercel 函数直连地址，不得提交到代码库
   //   INTERNAL_TOKEN    — 与 Vercel 函数共享的随机密钥，用于层间鉴权
-  //   DEEPSEEK_API_KEY  — 仅在 Worker 直连 DeepSeek 时需要（当前架构走 proxy 模式不需要）
+  //   DEEPSEEK_API_KEY  — 供没有自带 Key 的访客使用，受下方每日额度限制
   "vars": {
     "DEEPSEEK_MODEL": "deepseek-v4-flash",
     "ALLOWED_ORIGINS": "https://luxi.blog,https://www.luxi.blog,https://dialectics.xiluluke.com,http://localhost:1313,http://127.0.0.1:1313",
     "INPUT_LIMIT": "1600",
     "MAX_HISTORY_MESSAGES": "8",
     "MAX_OUTPUT_TOKENS": "4000",
-    "REQUEST_TIMEOUT_MS": "90000"
-  }
+    "REQUEST_TIMEOUT_MS": "90000",
+    "VISITOR_DAILY_LIMIT": "5",
+    "SITE_DAILY_LIMIT": "200"
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "DAILY_QUOTA", "class_name": "DailyQuota" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DailyQuota"] }]
 }

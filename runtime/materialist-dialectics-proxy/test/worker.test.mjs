@@ -1,7 +1,7 @@
 // 运行：node --test（用假的 DeepSeek 响应，不联网、不消耗额度）
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import worker from "../src/index.js";
+import worker, { DailyQuota } from "../src/index.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -23,7 +23,7 @@ const FULL = JSON.stringify({
 function mockDeepSeek(text, { status = 200, breakStream = false } = {}) {
   const calls = [];
   globalThis.fetch = async (url, options) => {
-    calls.push(JSON.parse(options.body));
+    calls.push({ ...JSON.parse(options.body), auth: options.headers.Authorization });
     if (status !== 200) {
       return Response.json({ error: { message: "Model Not Exist" } }, { status });
     }
@@ -52,13 +52,37 @@ function mockDeepSeek(text, { status = 200, breakStream = false } = {}) {
   return calls;
 }
 
-async function ask(input = "该不该辞职", apiKey = "test-key") {
+function siteEnv(vars = {}) {
+  const store = new Map();
+  const env = { DEEPSEEK_API_KEY: "site-key", ...vars };
+  const quota = new DailyQuota(
+    {
+      storage: {
+        get: async (key) => structuredClone(store.get(key)),
+        put: async (key, value) => void store.set(key, structuredClone(value)),
+      },
+    },
+    env,
+  );
+  env.DAILY_QUOTA = {
+    idFromName: (name) => name,
+    get: () => ({ fetch: (url, init) => quota.fetch(new Request(url, init)) }),
+  };
+  return env;
+}
+
+async function ask(
+  input = "该不该辞职",
+  apiKey = "test-key",
+  { env = {}, ip = "1.1.1.1", origin = "https://luxi.blog", messages = [] } = {},
+) {
   const response = await worker.fetch(
     new Request("https://example.test/api/materialist-dialectics/chat", {
       method: "POST",
-      body: JSON.stringify({ page: "materialist-dialectics", sessionId: "s", input, apiKey }),
+      headers: { "cf-connecting-ip": ip, ...(origin ? { origin } : {}) },
+      body: JSON.stringify({ page: "materialist-dialectics", sessionId: "s", input, apiKey, messages }),
     }),
-    {},
+    env,
   );
   const text = await response.text();
   if (!response.headers.get("content-type").includes("event-stream")) {
@@ -157,4 +181,62 @@ test("明确的危害请求和自伤表达仍在本地拦下", async () => {
     assert.equal(calls.length, 0, input);
     assert.equal(last.status, "reject", input);
   }
+});
+
+test("访客没有 Key 时使用网站 Key，每人每天限次，换人不受影响", async () => {
+  const env = siteEnv({ VISITOR_DAILY_LIMIT: "2" });
+  const calls = mockDeepSeek(FULL);
+  assert.equal((await ask("问题", "", { env })).last.type, "done");
+  assert.equal(calls[0].auth, "Bearer site-key");
+  await ask("问题", "", { env });
+  const third = await ask("问题", "", { env });
+  assert.equal(third.http, 429);
+  assert.equal(third.error.code, "visitor_quota_exceeded");
+  assert.equal(calls.length, 2);
+  assert.equal((await ask("问题", "", { env, ip: "2.2.2.2" })).last.type, "done");
+});
+
+test("全站额度用完即停，自带 Key 不受影响", async () => {
+  const env = siteEnv({ SITE_DAILY_LIMIT: "2" });
+  const calls = mockDeepSeek(FULL);
+  await ask("问题", "", { env, ip: "1.1.1.1" });
+  await ask("问题", "", { env, ip: "2.2.2.2" });
+  assert.equal((await ask("问题", "", { env, ip: "3.3.3.3" })).error.code, "site_quota_exceeded");
+  assert.equal((await ask("问题", "own-key", { env, ip: "3.3.3.3" })).last.type, "done");
+  assert.equal(calls.at(-1).auth, "Bearer own-key");
+});
+
+test("额度第二天（北京时间）恢复", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-23T15:59:00Z") });
+  const env = siteEnv({ VISITOR_DAILY_LIMIT: "1" });
+  const quota = () => env.DAILY_QUOTA.get().fetch("https://quota/take", { method: "POST", body: '{"visitor":"a"}' });
+  assert.equal((await (await quota()).json()).denied, null);
+  assert.equal((await (await quota()).json()).denied, "visitor_quota_exceeded");
+  t.mock.timers.setTime(Date.parse("2026-12-23T16:01:00Z"));
+  assert.equal((await (await quota()).json()).denied, null);
+});
+
+test("没有 Origin 的脚本、计数器故障：都不使用网站 Key", async () => {
+  const calls = mockDeepSeek(FULL);
+  assert.equal((await ask("问题", "", { env: siteEnv(), origin: "" })).http, 403);
+  assert.equal((await ask("问题", "", { env: { DEEPSEEK_API_KEY: "site-key" } })).error.code, "quota_unavailable");
+  assert.equal(calls.length, 0);
+});
+
+test("使用网站 Key 时不暴露上游报错", async () => {
+  mockDeepSeek("", { status: 402 });
+  const { last } = await ask("问题", "", { env: siteEnv() });
+  assert.equal(last.type, "error");
+  assert.ok(!last.message.includes("Model Not Exist"));
+});
+
+test("历史消息限制总长度，优先保留最近的", async () => {
+  const calls = mockDeepSeek(FULL);
+  await ask("新问题", "test-key", {
+    messages: [
+      { role: "user", content: "旧".repeat(200_000) },
+      { role: "assistant", content: "最近的回答" },
+    ],
+  });
+  assert.deepEqual(calls[0].messages.slice(1).map((m) => m.content), ["最近的回答", "新问题"]);
 });

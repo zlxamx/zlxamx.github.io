@@ -344,7 +344,13 @@ function archiveOverflowMessages(state, maxHistoryMessages) {
   return overflowCount;
 }
 
-const MISSING_API_KEY_MESSAGE = "使用前请先配置 DeepSeek API 密钥（右上角钥匙图标）。";
+// 这些情况下，访客填写自己的 Key 就能继续使用
+const NEEDS_OWN_KEY_MESSAGES = {
+  visitor_quota_exceeded: "今天的免费次数已用完，可以明天再来，或在上方填写自己的 DeepSeek Key 继续。",
+  site_quota_exceeded: "今天全站的免费次数已用完，可以明天再来，或在上方填写自己的 DeepSeek Key 继续。",
+  quota_unavailable: "免费提问暂时不可用，可以在上方填写自己的 DeepSeek Key 继续。",
+  runtime_not_configured: "免费提问暂时不可用，可以在上方填写自己的 DeepSeek Key 继续。",
+};
 
 function setRuntimeStatus(button, note, kind, options = {}) {
   if (!button || !note) {
@@ -357,10 +363,6 @@ function setRuntimeStatus(button, note, kind, options = {}) {
       label: "在线",
       note: "把你想搞清楚的事写下来，它会帮你一起拆开来看。",
     },
-    "needs-key": {
-      label: "未配置密钥",
-      note: MISSING_API_KEY_MESSAGE,
-    },
     offline: {
       label: "暂不可用",
       note: "现在暂时没法发送，你可以先把问题写下来。",
@@ -372,7 +374,7 @@ function setRuntimeStatus(button, note, kind, options = {}) {
   };
   const nextState = states[kind] || states.offline;
 
-  button.classList.remove("is-online", "is-offline", "is-error", "is-needs-key");
+  button.classList.remove("is-online", "is-offline", "is-error");
   button.classList.add(`is-${kind}`);
 
   if (label) {
@@ -607,10 +609,10 @@ function syncComposer(
     status.textContent = statusMessage;
   } else if (storageWarning) {
     status.textContent = storageWarning;
-  } else if (!loadApiKey()) {
-    status.textContent = MISSING_API_KEY_MESSAGE;
   } else if (!length) {
-    status.textContent = "对话仅保存在当前浏览器。";
+    status.textContent = loadApiKey()
+      ? "对话仅保存在当前浏览器。"
+      : "可直接提问，每天有免费次数。对话仅保存在当前浏览器。";
   } else if (state.archivedMessages.length && maxHistoryMessages > 0) {
     status.textContent = `后续分析仅参考最近 ${maxHistoryMessages} 条。`;
   } else {
@@ -760,8 +762,8 @@ async function sendPrompt(apiUrl, payload, bubbleElement) {
 }
 
 function getSendFailureMessage(error) {
-  if (error && error.code === "runtime_not_configured") {
-    return MISSING_API_KEY_MESSAGE;
+  if (error && NEEDS_OWN_KEY_MESSAGES[error.code]) {
+    return NEEDS_OWN_KEY_MESSAGES[error.code];
   }
 
   if (error && error.status === 429) {
@@ -1266,8 +1268,7 @@ function initDialecticsPage() {
   archiveOverflowMessages(state, maxHistoryMessages);
 
   const syncRuntimeStatus = () => {
-    const kind = !hasApiTarget ? "offline" : loadApiKey() ? "online" : "needs-key";
-    setRuntimeStatus(runtimeStatus, runtimeNote, kind);
+    setRuntimeStatus(runtimeStatus, runtimeNote, hasApiTarget ? "online" : "offline");
   };
 
   syncRuntimeStatus();
@@ -1329,16 +1330,6 @@ function initDialecticsPage() {
       return;
     }
 
-    if (!loadApiKey()) {
-      status.textContent = MISSING_API_KEY_MESSAGE;
-      const keyPanel = window.__dialecticsApiKey;
-      if (keyPanel && keyPanel.bar && keyPanel.input) {
-        keyPanel.bar.hidden = false;
-        keyPanel.input.focus();
-      }
-      return;
-    }
-
     pending = true;
     archiveOverflowMessages(state, maxHistoryMessages);
     const previousMessages = state.messages.slice();
@@ -1396,6 +1387,10 @@ function initDialecticsPage() {
       setRuntimeStatus(runtimeStatus, runtimeNote, hasApiTarget ? "error" : "offline");
       renderThread(thread, state.messages, emptyMessage, state.archivedMessages.length, maxHistoryMessages, examplePrompts);
       settledStatus = getSendFailureMessage(error);
+      const keyPanel = window.__dialecticsApiKey;
+      if (NEEDS_OWN_KEY_MESSAGES[error.code] && keyPanel && keyPanel.bar) {
+        keyPanel.bar.hidden = false;
+      }
     } finally {
       pending = false;
       syncComposer(input, count, status, submitButton, state, inputLimit, maxHistoryMessages, hasApiTarget, pending, settledStatus);

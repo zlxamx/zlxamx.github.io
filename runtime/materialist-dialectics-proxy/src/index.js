@@ -10,9 +10,9 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 90_000;
 const DEFAULT_INPUT_LIMIT = 1600;
 const DEFAULT_MAX_HISTORY_MESSAGES = 8;
 const DEFAULT_MAX_OUTPUT_TOKENS = 4000;
-const DEFAULT_RATE_LIMIT_WINDOW_MS = 600_000;
-const DEFAULT_RATE_LIMIT_MAX_REQUESTS = 12;
-const buckets = new Map();
+const MAX_HISTORY_CHARS = 12_000;
+const DEFAULT_VISITOR_DAILY_LIMIT = 5;
+const DEFAULT_SITE_DAILY_LIMIT = 200;
 
 function parseAllowedOrigins(value) {
   if (typeof value !== "string" || !value.trim()) {
@@ -171,6 +171,16 @@ function normalizeMessages(messages, maxHistoryMessages) {
     .map(normalizeStoredMessage)
     .filter(Boolean)
     .slice(-maxHistoryMessages);
+}
+
+function limitHistoryChars(messages, maxChars) {
+  let total = 0;
+  let start = messages.length;
+  while (start > 0 && total + messages[start - 1].content.length <= maxChars) {
+    start -= 1;
+    total += messages[start].content.length;
+  }
+  return messages.slice(start);
 }
 
 function buildModelInput(messages, input) {
@@ -1072,25 +1082,43 @@ function getClientIp(request) {
   return "unknown-client";
 }
 
-function checkRateLimit({ key, windowMs, limit }) {
-  const now = Date.now();
-  const bucket = buckets.get(key);
-
-  if (!bucket || now - bucket.startedAt >= windowMs) {
-    buckets.set(key, {
-      startedAt: now,
-      count: 1,
-    });
-
-    return { allowed: true };
+// 网站自带 Key 的每日额度。全站只用一个实例，计数持久化，按北京时间每天清零。
+export class DailyQuota {
+  constructor(state, env) {
+    this.storage = state.storage;
+    this.env = env;
   }
 
-  if (bucket.count >= limit) {
-    return { allowed: false };
-  }
+  async fetch(request) {
+    const { visitor } = await request.json();
+    const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    const saved = await this.storage.get("usage");
+    const usage = saved?.day === day ? saved : { day, total: 0, visitors: {} };
+    const used = usage.visitors[visitor] || 0;
 
-  bucket.count += 1;
-  return { allowed: true };
+    if (used >= parseNumber(this.env.VISITOR_DAILY_LIMIT, DEFAULT_VISITOR_DAILY_LIMIT)) {
+      return Response.json({ denied: "visitor_quota_exceeded" });
+    }
+    if (usage.total >= parseNumber(this.env.SITE_DAILY_LIMIT, DEFAULT_SITE_DAILY_LIMIT)) {
+      return Response.json({ denied: "site_quota_exceeded" });
+    }
+
+    usage.total += 1;
+    usage.visitors[visitor] = used + 1;
+    await this.storage.put("usage", usage);
+    return Response.json({ denied: null });
+  }
+}
+
+async function takeSiteQuota(env, clientIp) {
+  // IPv6 用户通常拥有整个 /64，按前四段计数
+  const visitor = clientIp.includes(":") ? clientIp.split(":").slice(0, 4).join(":") : clientIp;
+  const quota = env.DAILY_QUOTA.get(env.DAILY_QUOTA.idFromName("site"));
+  const response = await quota.fetch("https://quota/take", {
+    method: "POST",
+    body: JSON.stringify({ visitor }),
+  });
+  return (await response.json()).denied;
 }
 
 function hasDirectProvider(env) {
@@ -1164,29 +1192,6 @@ async function handleDirectRuntime(request, env, origin, allowedOrigins) {
     );
   }
 
-  const clientIp = getClientIp(request);
-  const rateLimit = checkRateLimit({
-    key: clientIp,
-    windowMs: parseNumber(env.RATE_LIMIT_WINDOW_MS, DEFAULT_RATE_LIMIT_WINDOW_MS),
-    limit: parseNumber(env.RATE_LIMIT_MAX_REQUESTS, DEFAULT_RATE_LIMIT_MAX_REQUESTS),
-  });
-
-    if (userApiKey) {
-      // BYOK: 用户自带 key，不限流
-    } else if (!rateLimit.allowed) {
-    return json(
-      429,
-      {
-        error: {
-          code: "rate_limited",
-          message: "Too many requests from this client. Please retry later.",
-        },
-      },
-      origin,
-      allowedOrigins,
-    );
-  }
-
   const policyBlocked = directPolicyBlock(input);
   if (policyBlocked) {
     const result = normalizeModelResult(policyBlocked, sessionId, input);
@@ -1204,7 +1209,8 @@ async function handleDirectRuntime(request, env, origin, allowedOrigins) {
     );
   }
 
-  const providerConfig = resolveProviderConfig(userApiKey);
+  const usingSiteKey = !userApiKey;
+  const providerConfig = resolveProviderConfig(userApiKey || env.DEEPSEEK_API_KEY);
   if (!providerConfig.apiKey) {
     return json(
       503,
@@ -1219,6 +1225,29 @@ async function handleDirectRuntime(request, env, origin, allowedOrigins) {
     );
   }
 
+  if (usingSiteKey) {
+    // 浏览器发 POST 一定带 Origin；没有的是脚本，不给用网站的 Key
+    let denied = origin ? null : "forbidden_origin";
+    if (!denied) {
+      try {
+        denied = await takeSiteQuota(env, getClientIp(request));
+      } catch (error) {
+        // 计数器不可用时宁可停用，也不放开额度
+        console.error("daily quota failed", error);
+        denied = "quota_unavailable";
+      }
+    }
+    if (denied) {
+      const status = { forbidden_origin: 403, quota_unavailable: 503 }[denied] || 429;
+      return json(
+        status,
+        { error: { code: denied, message: "Free usage is not available for this request." } },
+        origin,
+        allowedOrigins,
+      );
+    }
+  }
+
   const maxHistoryMessages = parseNumber(env.MAX_HISTORY_MESSAGES, DEFAULT_MAX_HISTORY_MESSAGES);
   const messages = normalizeMessages(body.messages, maxHistoryMessages);
   const followUpAlreadyUsed = messages.some((message) => message.kind === "follow_up");
@@ -1230,7 +1259,7 @@ async function handleDirectRuntime(request, env, origin, allowedOrigins) {
       const stream = await callModel({
         config: providerConfig,
         instructions: buildSystemPrompt({ followUpAlreadyUsed }),
-        input: buildModelInput(messages, input),
+        input: buildModelInput(limitHistoryChars(messages, MAX_HISTORY_CHARS), input),
         maxOutputTokens: parseNumber(env.MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS),
         timeoutMs: parseTimeoutMs(env.REQUEST_TIMEOUT_MS),
       });
@@ -1241,10 +1270,12 @@ async function handleDirectRuntime(request, env, origin, allowedOrigins) {
         writer,
       });
     } catch (error) {
+      console.error("model call failed", error);
       await writeSseEvent(writer, {
         type: "error",
         code: "model_call_failed",
-        message: error?.message || "",
+        // 用网站 Key 时不暴露上游细节（余额、密钥等）
+        message: usingSiteKey ? "服务暂时不可用，请稍后再试。" : error?.message || "",
       }).catch(() => {});
     } finally {
       await writer.close().catch(() => {});
