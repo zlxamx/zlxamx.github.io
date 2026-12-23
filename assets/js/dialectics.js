@@ -43,6 +43,36 @@ function normalizeAnalysisPaths(raw) {
   return out.slice(0, 4);
 }
 
+const APIKEY_STORAGE_KEY = "materialist-dialectics-apikey";
+
+/**
+ * @returns {string} The stored API key, or empty string if not configured.
+ */
+function loadApiKey() {
+  try {
+    return window.localStorage.getItem(APIKEY_STORAGE_KEY) || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+/**
+ * @param {string} key
+ * @returns {boolean} Whether the save succeeded.
+ */
+function saveApiKey(key) {
+  try {
+    if (key) {
+      window.localStorage.setItem(APIKEY_STORAGE_KEY, key);
+    } else {
+      window.localStorage.removeItem(APIKEY_STORAGE_KEY);
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 function createSessionId() {
   if (window.crypto && typeof window.crypto.randomUUID === "function") {
     return window.crypto.randomUUID();
@@ -637,7 +667,7 @@ async function consumeStream(reader, bubbleElement) {
     }
 
     if (payload.type === "error") {
-      const error = new Error("Streaming response failed");
+      const error = new Error(payload.message || "模型调用失败");
       error.code = typeof payload.code === "string" ? payload.code : "";
       throw error;
     }
@@ -727,6 +757,10 @@ function getSendFailureMessage(error) {
 
   if (error && (error.dialecticsErrorKind === "timeout" || error.dialecticsErrorKind === "network")) {
     return "网络超时，请稍后重试。";
+  }
+
+  if (error && error.code === "model_call_failed") {
+    return "AI 调用失败：" + (error.message || "未知错误，请检查 API 密钥是否有效");
   }
 
   return "没发出去，你写的内容没丢。";
@@ -1101,7 +1135,7 @@ function createShareCardElement(selectedMessages, pageTitle, qrDataURL) {
 
   const footerLine = document.createElement("span");
   footerLine.style.cssText = "font-size: 20px; color: #ccc;";
-  footerLine.textContent = "希路路克 · luxi.blog";
+  footerLine.textContent = "希路路克 · xiluluke.com";
 
   bottomArea.append(qrBlock, ctaText, footerLine);
 
@@ -1290,11 +1324,13 @@ function initDialecticsPage() {
     let settledStatus = "";
 
     try {
+      const apiKey = loadApiKey();
       const { result, apiUrl } = await sendPromptWithFailover(apiTargets, activeApiUrl, {
         page: "materialist-dialectics",
         sessionId: state.sessionId,
         messages: previousMessages,
         input: prompt,
+        apiKey: apiKey || undefined,
       }, assistantElement);
       activeApiUrl = apiUrl;
 
@@ -1355,3 +1391,48 @@ function initDialecticsPage() {
 }
 
 document.addEventListener("DOMContentLoaded", initDialecticsPage);
+
+/* ── API Key 面板初始化（只在 __dialecticsApiKey 注入后生效）── */
+(function initApiKeyPanel() {
+  var api = window.__dialecticsApiKey;
+  if (!api || !api.saveBtn) return;
+
+  function updateUI() {
+    var key = loadApiKey();
+    var ok = key && key.length > 8;
+    if (api.indicator) api.indicator.className = 'dialectics-apikey-bar-indicator ' + (ok ? 'is-configured' : 'is-unconfigured');
+    if (api.label) api.label.textContent = ok ? '已配置（' + key.slice(0, 6) + '...' + key.slice(-4) + '）' : '未配置 API 密钥';
+    if (api.dot) { api.dot.hidden = !ok; api.dot.className = 'dialectics-apikey-dot' + (ok ? ' is-on' : ''); }
+    if (api.input) api.input.value = '';
+    if (api.clearBtn) api.clearBtn.hidden = !ok;
+  }
+
+  if (api.toggle && api.bar) {
+    api.toggle.addEventListener('click', function () {
+      api.bar.hidden = !api.bar.hidden;
+      if (!api.bar.hidden) updateUI();
+    });
+  }
+
+  if (api.saveBtn && api.input) {
+    api.saveBtn.addEventListener('click', function () {
+      var key = api.input.value.trim();
+      if (!key) return;
+      saveApiKey(key);
+      updateUI();
+      setTimeout(function () { api.bar.hidden = true; }, 1500);
+    });
+    api.input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { api.saveBtn.click(); }
+    });
+  }
+
+  if (api.clearBtn) {
+    api.clearBtn.addEventListener('click', function () {
+      saveApiKey('');
+      updateUI();
+    });
+  }
+
+  updateUI();
+})();

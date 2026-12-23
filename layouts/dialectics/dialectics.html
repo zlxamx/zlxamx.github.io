@@ -39,7 +39,7 @@
         data-dialectics-runtime-status
         role="status"
         aria-live="polite">
-        <a href="{{ site.Home.RelPermalink }}" class="dialectics-topbar-home" aria-label="回到博客首页">
+        <a href="https://xiluluke.com/" class="dialectics-topbar-home" aria-label="回到个人站首页">
           {{ partial "site-avatar.html" (dict "alt" "Luxi Avatar" "class" "dialectics-topbar-avatar") }}
         </a>
         <span class="sr-only" data-dialectics-runtime-label>{{ if $runtimeConnected }}在线{{ else }}暂不可用{{ end }}</span>
@@ -67,6 +67,19 @@
         aria-label="图片分享"
         title="图片分享">分享</button>
 
+            </button>
+
+      {{/* API Key toggle */}}
+      <button
+        type="button"
+        class="dialectics-icon-btn"
+        data-dialectics-apikey-toggle
+        aria-label="配置 API 密钥"
+        title="配置 API 密钥">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.6 7.6a3 3 0 1 0-2.8 2.8l6-6L16 4a3 3 0 0 1 5.6.6M21 8l-3 3M11 16l-2 2a3 3 0 0 0 .5 5.2A3 3 0 0 0 12 20l2-2m-2-8v.01"/></svg>
+        <span class="dialectics-apikey-dot" data-dialectics-apikey-dot hidden aria-hidden="true"></span>
+      </button>
+
       {{/* Theme toggle */}}
       <button
         type="button"
@@ -84,6 +97,28 @@
       </button>
     </div>
   </header>
+
+  {{/* ═══════════ API Key 内联面板 ═══════════ */}}
+  <div class="dialectics-apikey-bar" data-dialectics-apikey-bar hidden>
+    <div class="dialectics-apikey-bar-inner">
+      <div class="dialectics-apikey-bar-status">
+        <span class="dialectics-apikey-bar-indicator is-unconfigured" data-dialectics-apikey-indicator></span>
+        <span data-dialectics-apikey-label>未配置 API 密钥</span>
+      </div>
+      <div class="dialectics-apikey-bar-field">
+        <input
+          type="password"
+          class="dialectics-apikey-input"
+          data-dialectics-apikey-input
+          placeholder="sk-..."
+          spellcheck="false"
+          autocomplete="off" />
+        <button type="button" class="dialectics-button is-primary" data-dialectics-apikey-save>保存</button>
+        <button type="button" class="dialectics-button is-outline" data-dialectics-apikey-clear hidden>清除</button>
+      </div>
+      <p class="dialectics-apikey-bar-help">没有 Key？<a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">去 DeepSeek 注册</a>（中国手机号可注册，有免费额度）</p>
+    </div>
+  </div>
 
   {{/* ═══════════ Main ═══════════ */}}
   <main class="dialectics-main">
@@ -163,16 +198,7 @@
           data-dialectics-input></textarea>
 
         <div class="dialectics-composer-foot">
-          <div class="dialectics-composer-left">
-            <button
-              type="button"
-              class="dialectics-button is-ghost"
-              disabled
-              title="即将推出">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <span>聚焦分析</span>
-            </button>
-          </div>
+          <div class="dialectics-composer-left"></div>
 
           <div class="dialectics-composer-right">
             <span class="dialectics-counter"><span data-dialectics-count>0</span>&nbsp;/&nbsp;{{ $inputLimit }}</span>
@@ -200,11 +226,6 @@
       </form>
     </section>
 
-    {{/* Disclaimer footer */}}
-    <footer class="dialectics-disclaimer">
-      <p>本问答基于唯物辩证法原理，结合客观事实进行分析，仅供参考，不构成决策建议。</p>
-    </footer>
-
   </main>
 
   {{/* ═══════════ Modal ═══════════ */}}
@@ -230,6 +251,7 @@
             data-dialectics-info-trigger="boundary"
             aria-controls="dialectics-info-boundary"
             aria-expanded="false">边界</button>
+
         </nav>
         <button
           type="button"
@@ -277,6 +299,8 @@
               {{ end }}
             </ul>
           </section>
+
+          
         </div>
       </div>
     </div>
@@ -305,32 +329,67 @@
     });
   }
 
-  /* ── Shuffle prompts ── */
+  /* ── Example prompts: random 4 from full pool ── */
+  const placeholder = root.querySelector('[data-dialectics-placeholder]');
+  const promptPool = placeholder
+    ? Array.from(placeholder.querySelectorAll('[data-dialectics-prompt]')).map((b) => b.dataset.dialecticsPrompt || '').filter(Boolean)
+    : [];
+  const examplesGrid = root.querySelector('.dialectics-examples-grid');
+  const ARROW_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>';
+
+  function pickPrompts(count) {
+    const current = examplesGrid
+      ? Array.from(examplesGrid.querySelectorAll('[data-dialectics-prompt]')).map((b) => b.dataset.dialecticsPrompt)
+      : [];
+    let candidates = promptPool.filter((p) => !current.includes(p));
+    if (candidates.length < count) candidates = promptPool.slice();
+    for (let i = candidates.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+    }
+    return candidates.slice(0, count);
+  }
+
+  function renderExamples(animate) {
+    if (!examplesGrid || promptPool.length === 0) return;
+    const picks = pickPrompts(Math.min(4, promptPool.length));
+    examplesGrid.innerHTML = '';
+    picks.forEach((text, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dialectics-example-card';
+      btn.setAttribute('aria-label', '填入问题');
+      btn.dataset.dialecticsPrompt = text;
+      const num = document.createElement('span');
+      num.className = 'dialectics-example-num';
+      num.textContent = String(i + 1).padStart(2, '0');
+      const body = document.createElement('span');
+      body.className = 'dialectics-example-text';
+      body.textContent = text;
+      const arrow = document.createElement('span');
+      arrow.className = 'dialectics-example-arrow';
+      arrow.setAttribute('aria-hidden', 'true');
+      arrow.innerHTML = ARROW_SVG;
+      btn.append(num, body, arrow);
+      if (animate) {
+        btn.style.opacity = '0';
+        btn.style.transform = 'translateY(4px)';
+        setTimeout(() => {
+          btn.style.transition = 'opacity 0.2s ease, transform 0.2s ease';
+          btn.style.opacity = '1';
+          btn.style.transform = 'none';
+        }, i * 40);
+      }
+      examplesGrid.appendChild(btn);
+    });
+  }
+
+  /* Initial render: randomize so different visitors see different examples */
+  renderExamples(false);
+
   const shuffleBtn = root.querySelector('[data-dialectics-shuffle-prompts]');
   if (shuffleBtn) {
-    shuffleBtn.addEventListener('click', function() {
-      const grid = root.querySelector('.dialectics-examples-grid');
-      if (!grid) return;
-      const cards = Array.from(grid.querySelectorAll('[data-dialectics-prompt]'));
-      if (cards.length < 2) return;
-      /* Fisher-Yates shuffle */
-      for (let i = cards.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [cards[i], cards[j]] = [cards[j], cards[i]];
-      }
-      /* Animate */
-      cards.forEach(c => { c.style.opacity = '0'; c.style.transform = 'translateY(4px)'; });
-      grid.append(...cards);
-      requestAnimationFrame(() => {
-        cards.forEach((c, i) => {
-          setTimeout(() => {
-            c.style.transition = 'opacity 0.2s ease, transform 0.2s ease';
-            c.style.opacity = '1';
-            c.style.transform = 'none';
-          }, i * 40);
-        });
-      });
-    });
+    shuffleBtn.addEventListener('click', function() { renderExamples(true); });
   }
 
   /* ── Modal ── */
@@ -358,10 +417,24 @@
       if (e.key === 'Escape' && !overlay.hidden) closeModal();
     });
   }
+
+  /* ── API Key 内联面板 ── */
+  // 把 DOM 引用挂在 window 上供 dialectics.js 初始化
+  window.__dialecticsApiKey = {
+    root: root,
+    bar: root.querySelector('[data-dialectics-apikey-bar]'),
+    toggle: root.querySelector('[data-dialectics-apikey-toggle]'),
+    dot: root.querySelector('[data-dialectics-apikey-dot]'),
+    indicator: root.querySelector('[data-dialectics-apikey-indicator]'),
+    label: root.querySelector('[data-dialectics-apikey-label]'),
+    input: root.querySelector('[data-dialectics-apikey-input]'),
+    saveBtn: root.querySelector('[data-dialectics-apikey-save]'),
+    clearBtn: root.querySelector('[data-dialectics-apikey-clear]'),
+  };
 })();
 </script>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer crossorigin="anonymous"></script>
+<script src="/js/vendor/html2canvas.min.js" defer crossorigin="anonymous"></script>
 {{ with resources.Get "js/dialectics.js" }}
   {{ $opts := dict "minify" true }}
   {{ with . | js.Build $opts | fingerprint }}

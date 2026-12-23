@@ -719,12 +719,13 @@ function normalizeDeepSeekMessages(instructions, input) {
   ];
 }
 
-function resolveProviderConfig(env) {
+function resolveProviderConfig(overrideApiKey) {
+  const apiKey = (overrideApiKey || "").trim();
   return {
     provider: "deepseek",
-    apiKey: env.DEEPSEEK_API_KEY || "",
-    model: env.DEEPSEEK_MODEL || "deepseek-chat",
-    baseUrl: env.DEEPSEEK_BASE_URL || "https://api.deepseek.com",
+    apiKey,
+    model: "deepseek-chat",
+    baseUrl: "https://api.deepseek.com",
   };
 }
 
@@ -746,8 +747,9 @@ async function callDeepSeek({ apiKey, model, baseUrl, instructions, input, maxOu
   });
 
   if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(payload?.error?.message || "DeepSeek request failed");
+    let detail = "";
+    try { const p = await response.json(); detail = p?.error?.message || ""; } catch {}
+    throw new Error(detail || `DeepSeek returned ${response.status}`);
   }
 
   if (!response.body) {
@@ -1093,6 +1095,7 @@ async function handleDirectRuntime(request, env, origin, allowedOrigins) {
   const page = typeof body.page === "string" ? body.page.trim() : "";
   const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
   const input = typeof body.input === "string" ? body.input.trim() : "";
+  const userApiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
 
   if (page !== "materialist-dialectics" || !sessionId || !input) {
     return json(
@@ -1130,7 +1133,9 @@ async function handleDirectRuntime(request, env, origin, allowedOrigins) {
     limit: parseNumber(env.RATE_LIMIT_MAX_REQUESTS, DEFAULT_RATE_LIMIT_MAX_REQUESTS),
   });
 
-  if (!rateLimit.allowed) {
+    if (userApiKey) {
+      // BYOK: 用户自带 key，不限流
+    } else if (!rateLimit.allowed) {
     return json(
       429,
       {
@@ -1161,14 +1166,14 @@ async function handleDirectRuntime(request, env, origin, allowedOrigins) {
     );
   }
 
-  const providerConfig = resolveProviderConfig(env);
+  const providerConfig = resolveProviderConfig(userApiKey);
   if (!providerConfig.apiKey) {
     return json(
       503,
       {
         error: {
           code: "runtime_not_configured",
-          message: "DEEPSEEK_API_KEY is missing on the server.",
+          message: "请在左上角钥匙图标中配置你的 DeepSeek API 密钥。",
         },
       },
       origin,
@@ -1201,6 +1206,7 @@ async function handleDirectRuntime(request, env, origin, allowedOrigins) {
       await writeSseEvent(writer, {
         type: "error",
         code: "model_call_failed",
+        message: error?.message || "",
       }).catch(() => {});
     } finally {
       await writer.close().catch(() => {});
@@ -1301,10 +1307,6 @@ export default {
       );
     }
 
-    if (hasDirectProvider(env)) {
-      return handleDirectRuntime(request, env, origin, allowedOrigins);
-    }
-
-    return handleUpstreamProxy(request, env, origin, allowedOrigins);
+    return handleDirectRuntime(request, env, origin, allowedOrigins);
   },
 };

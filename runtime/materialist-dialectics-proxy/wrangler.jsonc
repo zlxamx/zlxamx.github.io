@@ -4,14 +4,37 @@
   "main": "src/index.js",
   "compatibility_date": "2026-04-11",
   "workers_dev": true,
+  "assets": {
+    "directory": "./public"
+  },
   "routes": [
     {
-      "pattern": "luxi.blog/api/*",
+      "pattern": "luxi.blog/api/materialist-dialectics/chat",
       "zone_name": "luxi.blog"
     },
     {
-      "pattern": "www.luxi.blog/api/*",
+      "pattern": "www.luxi.blog/api/materialist-dialectics/chat",
       "zone_name": "luxi.blog"
+    },
+    {
+      "pattern": "luxi.blog/dialectics",
+      "zone_name": "luxi.blog"
+    },
+    {
+      "pattern": "luxi.blog/dialectics/*",
+      "zone_name": "luxi.blog"
+    },
+    {
+      "pattern": "www.luxi.blog/dialectics",
+      "zone_name": "luxi.blog"
+    },
+    {
+      "pattern": "www.luxi.blog/dialectics/*",
+      "zone_name": "luxi.blog"
+    },
+    {
+      "pattern": "dialectics.xiluluke.com",
+      "custom_domain": true
     }
   ],
   // Secrets (set via `wrangler secret put`):
@@ -20,7 +43,7 @@
   //   DEEPSEEK_API_KEY  — 仅在 Worker 直连 DeepSeek 时需要（当前架构走 proxy 模式不需要）
   "vars": {
     "DEEPSEEK_MODEL": "deepseek-v4-flash",
-    "ALLOWED_ORIGINS": "https://luxi.blog,https://www.luxi.blog,http://localhost:1313,http://127.0.0.1:1313",
+    "ALLOWED_ORIGINS": "https://luxi.blog,https://www.luxi.blog,https://dialectics.xiluluke.com,http://localhost:1313,http://127.0.0.1:1313",
     "INPUT_LIMIT": "1600",
     "MAX_HISTORY_MESSAGES": "8",
     "MAX_OUTPUT_TOKENS": "2000",
