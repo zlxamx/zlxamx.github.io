@@ -344,6 +344,8 @@ function archiveOverflowMessages(state, maxHistoryMessages) {
   return overflowCount;
 }
 
+const MISSING_API_KEY_MESSAGE = "使用前请先配置 DeepSeek API 密钥（右上角钥匙图标）。";
+
 function setRuntimeStatus(button, note, kind, options = {}) {
   if (!button || !note) {
     return;
@@ -354,6 +356,10 @@ function setRuntimeStatus(button, note, kind, options = {}) {
     online: {
       label: "在线",
       note: "把你想搞清楚的事写下来，它会帮你一起拆开来看。",
+    },
+    "needs-key": {
+      label: "未配置密钥",
+      note: MISSING_API_KEY_MESSAGE,
     },
     offline: {
       label: "暂不可用",
@@ -366,7 +372,7 @@ function setRuntimeStatus(button, note, kind, options = {}) {
   };
   const nextState = states[kind] || states.offline;
 
-  button.classList.remove("is-online", "is-offline", "is-error");
+  button.classList.remove("is-online", "is-offline", "is-error", "is-needs-key");
   button.classList.add(`is-${kind}`);
 
   if (label) {
@@ -601,6 +607,8 @@ function syncComposer(
     status.textContent = statusMessage;
   } else if (storageWarning) {
     status.textContent = storageWarning;
+  } else if (!loadApiKey()) {
+    status.textContent = MISSING_API_KEY_MESSAGE;
   } else if (!length) {
     status.textContent = "对话仅保存在当前浏览器。";
   } else if (state.archivedMessages.length && maxHistoryMessages > 0) {
@@ -673,36 +681,45 @@ async function consumeStream(reader, bubbleElement) {
     }
   }
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
-    const events = buffer.split("\n\n");
-    buffer = events.pop() || "";
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split("\n\n");
+      buffer = events.pop() || "";
 
-    for (const eventText of events) {
-      await consumeEvent(eventText);
+      for (const eventText of events) {
+        await consumeEvent(eventText);
+      }
     }
-  }
 
-  const tail = decoder.decode();
-  if (tail) {
-    buffer += tail;
-  }
+    const tail = decoder.decode();
+    if (tail) {
+      buffer += tail;
+    }
 
-  if (buffer.trim()) {
-    await consumeEvent(buffer);
+    if (buffer.trim()) {
+      await consumeEvent(buffer);
+    }
+  } catch (error) {
+    // 中途出错时保留已经显示的正文
+    if (!message.trim()) throw error;
   }
 
   if (!donePayload) {
-    throw new Error("Streaming response ended before done event");
+    if (!message.trim()) {
+      throw new Error("Streaming response ended before done event");
+    }
+    donePayload = { status: "answer", truncated: true };
   }
 
   return {
     status: donePayload.status || "answer",
     message: message || "这次没拿到回复内容。",
     meta: donePayload.meta && typeof donePayload.meta === "object" ? donePayload.meta : {},
+    truncated: donePayload.truncated === true,
   };
 }
 
@@ -743,6 +760,10 @@ async function sendPrompt(apiUrl, payload, bubbleElement) {
 }
 
 function getSendFailureMessage(error) {
+  if (error && error.code === "runtime_not_configured") {
+    return MISSING_API_KEY_MESSAGE;
+  }
+
   if (error && error.status === 429) {
     return "请求太频繁，请稍后再试。";
   }
@@ -1244,9 +1265,12 @@ function initDialecticsPage() {
   let activeInfoKey = "";
   archiveOverflowMessages(state, maxHistoryMessages);
 
-  setRuntimeStatus(runtimeStatus, runtimeNote, hasApiTarget ? "online" : "offline", {
-    hasFallback: apiTargets.length > 1,
-  });
+  const syncRuntimeStatus = () => {
+    const kind = !hasApiTarget ? "offline" : loadApiKey() ? "online" : "needs-key";
+    setRuntimeStatus(runtimeStatus, runtimeNote, kind);
+  };
+
+  syncRuntimeStatus();
   syncInfoPanel(infoPanel, infoTriggers, infoContents, activeInfoKey);
   input.value = state.draft;
   renderThread(thread, state.messages, emptyMessage, state.archivedMessages.length, maxHistoryMessages, examplePrompts);
@@ -1255,6 +1279,12 @@ function initDialecticsPage() {
 
   input.addEventListener("input", () => {
     state.draft = input.value;
+    syncComposer(input, count, status, submitButton, state, inputLimit, maxHistoryMessages, hasApiTarget, pending);
+  });
+
+  document.addEventListener("dialectics:apikey-change", () => {
+    if (pending) return;
+    syncRuntimeStatus();
     syncComposer(input, count, status, submitButton, state, inputLimit, maxHistoryMessages, hasApiTarget, pending);
   });
 
@@ -1296,6 +1326,16 @@ function initDialecticsPage() {
 
     const prompt = input.value.trim();
     if (!prompt || !hasApiTarget || pending) {
+      return;
+    }
+
+    if (!loadApiKey()) {
+      status.textContent = MISSING_API_KEY_MESSAGE;
+      const keyPanel = window.__dialecticsApiKey;
+      if (keyPanel && keyPanel.bar && keyPanel.input) {
+        keyPanel.bar.hidden = false;
+        keyPanel.input.focus();
+      }
       return;
     }
 
@@ -1348,7 +1388,7 @@ function initDialecticsPage() {
 
       setRuntimeStatus(runtimeStatus, runtimeNote, "online");
       renderThread(thread, state.messages, emptyMessage, state.archivedMessages.length, maxHistoryMessages, examplePrompts);
-      settledStatus = "已收到回复。";
+      settledStatus = result.truncated ? "回答没有完整生成，已保留收到的部分。" : "已收到回复。";
     } catch (error) {
       state.messages = previousMessages;
       state.draft = prompt;
@@ -1420,6 +1460,7 @@ document.addEventListener("DOMContentLoaded", initDialecticsPage);
       if (!key) return;
       saveApiKey(key);
       updateUI();
+      document.dispatchEvent(new Event('dialectics:apikey-change'));
       setTimeout(function () { api.bar.hidden = true; }, 1500);
     });
     api.input.addEventListener('keydown', function (e) {
@@ -1431,6 +1472,7 @@ document.addEventListener("DOMContentLoaded", initDialecticsPage);
     api.clearBtn.addEventListener('click', function () {
       saveApiKey('');
       updateUI();
+      document.dispatchEvent(new Event('dialectics:apikey-change'));
     });
   }
 

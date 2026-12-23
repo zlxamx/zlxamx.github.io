@@ -46,7 +46,7 @@
     "ALLOWED_ORIGINS": "https://luxi.blog,https://www.luxi.blog,https://dialectics.xiluluke.com,http://localhost:1313,http://127.0.0.1:1313",
     "INPUT_LIMIT": "1600",
     "MAX_HISTORY_MESSAGES": "8",
-    "MAX_OUTPUT_TOKENS": "2000",
+    "MAX_OUTPUT_TOKENS": "4000",
     "REQUEST_TIMEOUT_MS": "90000"
   }
 }

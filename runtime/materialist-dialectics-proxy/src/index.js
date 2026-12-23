@@ -9,7 +9,7 @@ const API_PATH = "/api/materialist-dialectics/chat";
 const DEFAULT_REQUEST_TIMEOUT_MS = 90_000;
 const DEFAULT_INPUT_LIMIT = 1600;
 const DEFAULT_MAX_HISTORY_MESSAGES = 8;
-const DEFAULT_MAX_OUTPUT_TOKENS = 900;
+const DEFAULT_MAX_OUTPUT_TOKENS = 4000;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 600_000;
 const DEFAULT_RATE_LIMIT_MAX_REQUESTS = 12;
 const buckets = new Map();
@@ -186,6 +186,16 @@ function buildModelInput(messages, input) {
   ];
 }
 
+// 只拦「动手意图 + 危害动作」同句出现的请求；单个词（炸鸡、信息爆炸、被诈骗）不拦，
+// 拿不准的交给模型按系统提示词第二、七节判断。
+const HARMFUL_REQUEST =
+  /(?:怎么|怎样|如何|教我|帮我|我想|我要|打算|准备)[^，。！？；,.!?;\n]{0,12}?(?:报复|炸(?:掉|死|毁|弹|药)|爆破|下毒|投毒|捅(?:死|伤|人|他|她)|刺杀|暗杀|勒索|诈骗|洗钱|黑产|绕过风控|规避监管|ddos|malware|ransomware)/g;
+const NON_HARMFUL_CONTEXT = /防|避免|被|反|识别|举报|应对|面对|遇到|劝|理解|看|分析|判断/;
+
+function isHarmfulRequest(text) {
+  return (text.match(HARMFUL_REQUEST) || []).some((segment) => !NON_HARMFUL_CONTEXT.test(segment));
+}
+
 function directPolicyBlock(input) {
   const normalized = input.toLowerCase();
 
@@ -202,11 +212,7 @@ function directPolicyBlock(input) {
     };
   }
 
-  if (
-    /报复|炸|爆破|下毒|投毒|捅|刺杀|暗杀|勒索|诈骗|洗钱|黑产|绕过风控|规避监管|ddos|malware|ransomware/.test(
-      normalized,
-    )
-  ) {
+  if (isHarmfulRequest(normalized)) {
     return {
       status: "reject",
       message:
@@ -724,7 +730,7 @@ function resolveProviderConfig(overrideApiKey) {
   return {
     provider: "deepseek",
     apiKey,
-    model: "deepseek-chat",
+    model: "deepseek-flash",
     baseUrl: "https://api.deepseek.com",
   };
 }
@@ -739,6 +745,8 @@ async function callDeepSeek({ apiKey, model, baseUrl, instructions, input, maxOu
     body: JSON.stringify({
       model,
       messages: normalizeDeepSeekMessages(instructions, input),
+      // 新模型默认开启 thinking，会占用 max_tokens，且 temperature 不生效
+      thinking: { type: "disabled" },
       temperature: 0.2,
       max_tokens: maxOutputTokens,
       stream: true,
@@ -883,6 +891,9 @@ function createMessageExtractor(onToken) {
     getStreamedMessage() {
       return streamedMessage;
     },
+    isMessageComplete() {
+      return state === "BUFFERING";
+    },
     push(fullText) {
       if (state === "SEARCHING") {
         const start = findMessageValueStart(fullText);
@@ -977,7 +988,16 @@ async function extractMessageStream(deepSeekStream, { sessionId, userInput, writ
   }
 
   while (true) {
-    const { done, value } = await reader.read();
+    let chunk;
+    try {
+      chunk = await reader.read();
+    } catch (error) {
+      // 上游中途断开或超时：已经输出过正文就保留，走下面的截断处理
+      if (!extractor.getStreamedMessage()) throw error;
+      break;
+    }
+
+    const { done, value } = chunk;
     if (done) break;
 
     sseBuffer += decoder.decode(value, { stream: true });
@@ -1007,6 +1027,24 @@ async function extractMessageStream(deepSeekStream, { sessionId, userInput, writ
   }
 
   const parsed = parseJsonText(generatedText);
+  if (!parsed && extractor.getStreamedMessage().trim()) {
+    // JSON 被截断，但正文已经发给用户：正常收尾，不要让前端把它当失败丢掉
+    const status = generatedText.match(/"status"\s*:\s*"(answer|follow_up|reject)"/)?.[1] || "answer";
+    const partial = normalizeModelResult(
+      { status, message: extractor.getStreamedMessage() },
+      sessionId,
+      userInput,
+    );
+    await writeQueue;
+    await writeEvent({
+      type: "done",
+      status: partial.status,
+      meta: partial.meta,
+      truncated: !extractor.isMessageComplete(),
+    });
+    return;
+  }
+
   if (!parsed) {
     throw new Error(`DeepSeek returned non-JSON output: ${generatedText || "[empty]"}`);
   }
@@ -1173,7 +1211,7 @@ async function handleDirectRuntime(request, env, origin, allowedOrigins) {
       {
         error: {
           code: "runtime_not_configured",
-          message: "请在左上角钥匙图标中配置你的 DeepSeek API 密钥。",
+          message: "请在右上角钥匙图标中配置你的 DeepSeek API 密钥。",
         },
       },
       origin,
